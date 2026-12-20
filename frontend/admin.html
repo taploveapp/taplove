@@ -107,9 +107,9 @@
   <div class="login-box">
     <div class="login-logo">just <span>because</span></div>
     <div class="login-sub">Admin Access</div>
-    <input type="password" class="login-input" id="adminPass" placeholder="Admin password" />
-    <button class="login-btn" id="loginBtn">Enter</button>
-    <p class="login-error" id="loginError">Incorrect password.</p>
+    <input type="email" class="login-input" id="adminEmail" placeholder="Admin email" autocomplete="email" />
+    <button class="login-btn" id="loginBtn">Email me a sign-in link</button>
+    <p class="login-error" id="loginError"></p>
   </div>
 </div>
 
@@ -154,7 +154,7 @@
   let currentSection = 'waitlist';
 
   // ── AUTH ──
-  document.getElementById('adminPass').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+  document.getElementById('adminEmail').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
   document.getElementById('loginBtn').addEventListener('click', doLogin);
   document.getElementById('signoutBtn').addEventListener('click', logout);
   document.querySelectorAll('.nav-item[data-section]').forEach(item => {
@@ -165,21 +165,48 @@
     });
   });
 
-  function doLogin() {
-    const pass = document.getElementById('adminPass').value;
-    if (pass === JB_CONFIG.ADMIN_PASSWORD) {
-      document.getElementById('loginOverlay').style.display = 'none';
-      loadAll();
-    } else {
-      document.getElementById('loginError').style.display = 'block';
-      setTimeout(() => document.getElementById('loginError').style.display = 'none', 2500);
-    }
+  function showError(msg) {
+    const el = document.getElementById('loginError');
+    el.textContent = msg;
+    el.style.display = 'block';
+    setTimeout(() => el.style.display = 'none', 5000);
   }
 
-  function logout() {
-    document.getElementById('loginOverlay').style.display = 'flex';
-    document.getElementById('adminPass').value = '';
+  function isAdmin(session) {
+    return session && session.user && (session.user.email || '').toLowerCase() === JB_CONFIG.ADMIN_EMAIL.toLowerCase();
   }
+
+  async function doLogin() {
+    const email = document.getElementById('adminEmail').value.trim();
+    if (email.toLowerCase() !== JB_CONFIG.ADMIN_EMAIL.toLowerCase()) { showError('That email is not an admin.'); return; }
+    const btn = document.getElementById('loginBtn');
+    btn.disabled = true;
+    const { error } = await db.auth.signInWithOtp({
+      email,
+      options: { emailRedirectTo: window.location.origin + window.location.pathname, shouldCreateUser: true }
+    });
+    btn.disabled = false;
+    if (error) { showError(error.message); return; }
+    btn.textContent = 'Check your email';
+  }
+
+  async function logout() {
+    await db.auth.signOut();
+    document.getElementById('loginOverlay').style.display = 'flex';
+    document.getElementById('loginBtn').textContent = 'Email me a sign-in link';
+    document.getElementById('adminEmail').value = '';
+  }
+
+  let loaded = false;
+  db.auth.onAuthStateChange((event, session) => {
+    if (isAdmin(session)) {
+      document.getElementById('loginOverlay').style.display = 'none';
+      if (!loaded) { loaded = true; loadAll(); }
+    } else if (session) {
+      db.auth.signOut();
+      showError('That account is not an admin.');
+    }
+  });
 
   // ── DATA ──
   async function loadAll() {
