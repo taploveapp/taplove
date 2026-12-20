@@ -116,24 +116,35 @@
       return new Date(d).toLocaleDateString('en-US', { month:'short', day:'numeric' });
     }
     function initial(name) { return (name || '?').charAt(0).toUpperCase(); }
+    function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+    async function fetchView() {
+      const { data, error } = await db.rpc('get_bracelet_view', { p_slug: slug });
+      return error ? null : data;
+    }
 
     async function load() {
-      const { data: bracelet, error: bErr } = await db.from('bracelets').select('*').eq('slug', slug).single();
-      if (bErr || !bracelet) { showError(); return; }
-      wearerName = bracelet.wearer_name;
+      const view = await fetchView();
+      if (!view) { showError(); return; }
+      wearerName = view.wearer_name;
+      const notes = view.notes || [];
+      if (notes.length === 0) { showEmpty(view.wearer_name); }
+      else { currentNoteId = notes[0].id; render({ wearer_name: view.wearer_name }, notes[0], notes.slice(1)); }
+      startPolling();
+    }
 
-      const { data: notes } = await db.from('notes').select('*').eq('bracelet_id', bracelet.id).eq('status', 'live').order('created_at', { ascending: false }).limit(4);
-      if (!notes || notes.length === 0) { showEmpty(bracelet.wearer_name); return; }
-
-      const current = notes[0];
-      const recent = notes.slice(1);
-      currentNoteId = current.id;
-      render(bracelet, current, recent);
-
-      // Real-time subscription — update when new note published
-      db.channel('notes').on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notes', filter: `bracelet_id=eq.${bracelet.id}` }, payload => {
-        if (payload.new.status === 'live') { currentNoteId = payload.new.id; updateNote(payload.new); }
-      }).subscribe();
+    // Check for a newer note every 15 seconds while the page is visible
+    function startPolling() {
+      setInterval(async () => {
+        if (document.hidden) return;
+        const view = await fetchView();
+        if (!view || !view.notes || view.notes.length === 0) return;
+        const latest = view.notes[0];
+        if (latest.id === currentNoteId) return;
+        currentNoteId = latest.id;
+        if (document.getElementById('noteText')) updateNote(latest);
+        else render({ wearer_name: view.wearer_name }, latest, view.notes.slice(1));
+      }, 15000);
     }
 
     function updateNote(note) {
@@ -152,8 +163,8 @@
     function render(bracelet, note, recent) {
       const recentHTML = recent.map(n => `
         <div class="archive-item">
-          <p class="archive-item-from">${n.author_name}</p>
-          <p class="archive-item-preview">${n.content}</p>
+          <p class="archive-item-from">${esc(n.author_name)}</p>
+          <p class="archive-item-preview">${esc(n.content)}</p>
           <p class="archive-item-date">${formatShort(n.created_at)}</p>
         </div>`).join('');
 
@@ -167,24 +178,24 @@
           <div class="note-header">
             <div class="note-from">
               <span class="note-from-label">A note from</span>
-              <span class="note-from-name" id="noteFrom">${note.author_name}</span>
+              <span class="note-from-name" id="noteFrom">${esc(note.author_name)}</span>
             </div>
-            <div class="note-avatar" id="noteAvatar">${initial(note.author_name)}</div>
+            <div class="note-avatar" id="noteAvatar">${esc(initial(note.author_name))}</div>
           </div>
           <div class="note-body">
-            <p class="note-text" id="noteText">${note.content}</p>
+            <p class="note-text" id="noteText">${esc(note.content)}</p>
           </div>
           <div class="note-footer">
             <div class="note-meta">
               <span class="note-date" id="noteDate">${formatDate(note.created_at)}</span>
-              <span class="note-bracelet">${bracelet.wearer_name}'s Bracelet</span>
+              <span class="note-bracelet">${esc(bracelet.wearer_name)}'s Bracelet</span>
             </div>
             <div class="note-heart">♥</div>
           </div>
         </div>
         <div class="reply-section">
           <div class="reaction-panel" id="reactionPanel">
-            <p class="reaction-label" id="replyLabel">Send ${note.author_name} a quick reply</p>
+            <p class="reaction-label" id="replyLabel">Send ${esc(note.author_name)} a quick reply</p>
             <div class="reactions">
               <button class="reaction-btn" onclick="selectReaction(this,'❤️','Love')"><span class="reaction-emoji">❤️</span><span class="reaction-name">Love</span></button>
               <button class="reaction-btn" onclick="selectReaction(this,'🤗','Hug')"><span class="reaction-emoji">🤗</span><span class="reaction-name">Hug</span></button>
@@ -202,7 +213,7 @@
           </div>
           <div class="sent-confirm" id="sentConfirm">
             <div class="sent-icon">💌</div>
-            <p class="sent-title" id="sentTitle">${note.author_name} will feel that.</p>
+            <p class="sent-title" id="sentTitle">${esc(note.author_name)} will feel that.</p>
             <p class="sent-sub">Sent just because.</p>
           </div>
         </div>
@@ -213,7 +224,7 @@
     function showEmpty(name) {
       document.getElementById('main').innerHTML = `
         <div class="brand">just <span>because</span></div>
-        <div class="error-state"><h2>Nothing yet</h2><p>The people who care about ${name} are working on something. Check back soon.</p></div>`;
+        <div class="error-state"><h2>Nothing yet</h2><p>The people who care about ${esc(name)} are working on something. Check back soon.</p></div>`;
     }
 
     function showError() {
@@ -234,7 +245,13 @@
     async function sendReply(reactionOnly = false) {
       if (!selectedReaction || !currentNoteId) return;
       const message = reactionOnly ? null : (document.getElementById('replyText')?.value || null);
-      await db.from('reactions').insert({ note_id: currentNoteId, emoji: selectedReaction, message });
+      const { error } = await db.rpc('send_reaction', { p_slug: slug, p_note_id: currentNoteId, p_emoji: selectedReaction, p_message: message });
+      if (error) {
+        console.error('Reaction error:', error);
+        const lbl = document.querySelector('.text-reply-label');
+        if (lbl) lbl.textContent = 'Something went wrong. Please try again in a moment.';
+        return;
+      }
       document.getElementById('reactionPanel').style.display = 'none';
       document.getElementById('textPanel').style.display = 'none';
       const confirm = document.getElementById('sentConfirm');

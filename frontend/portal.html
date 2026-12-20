@@ -189,15 +189,11 @@
     <div class="login-logo">just <span>because</span></div>
     <div class="login-sub">Portal Sign In</div>
     <div class="login-field">
-      <label class="login-label">Your Name</label>
-      <input type="text" class="login-input" id="loginName" placeholder="Adam" />
+      <label class="login-label">Your Email</label>
+      <input type="email" class="login-input" id="loginEmail" placeholder="you@example.com" autocomplete="email" />
     </div>
-    <div class="login-field">
-      <label class="login-label">Portal Password</label>
-      <input type="password" class="login-input" id="loginPass" placeholder="••••••••••" />
-    </div>
-    <button class="login-btn" id="loginBtn">Sign In</button>
-    <p class="login-error" id="loginError">Incorrect password. Try again.</p>
+    <button class="login-btn" id="loginBtn">Email me a sign-in link</button>
+    <p class="login-error" id="loginError"></p>
     <p class="login-hint">Your private portal — not public facing.</p>
   </div>
 </div>
@@ -287,42 +283,71 @@
   let allNotes = [];
   let allReactions = [];
   let noteStatus = 'live';
+  let wearerName = '';
 
-  // ── AUTH ──
+  // ── AUTH (Supabase magic link) ──
   document.getElementById('loginBtn').addEventListener('click', doLogin);
-  document.getElementById('loginPass').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+  document.getElementById('loginEmail').addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
 
-  function doLogin() {
-    const name = document.getElementById('loginName').value.trim();
-    const pass = document.getElementById('loginPass').value;
-    if (pass === JB_CONFIG.ADMIN_PASSWORD && name) {
-      session = { name };
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+  function showLoginError(msg) {
+    const el = document.getElementById('loginError');
+    el.textContent = msg;
+    el.style.display = 'block';
+    setTimeout(() => el.style.display = 'none', 5000);
+  }
+
+  async function doLogin() {
+    const email = document.getElementById('loginEmail').value.trim();
+    if (!email) return;
+    const btn = document.getElementById('loginBtn');
+    btn.disabled = true;
+    const { error } = await db.auth.signInWithOtp({
+      email,
+      options: { emailRedirectTo: window.location.origin + window.location.pathname, shouldCreateUser: true }
+    });
+    btn.disabled = false;
+    if (error) { showLoginError(error.message); return; }
+    btn.textContent = 'Check your email';
+  }
+
+  async function logout() {
+    await db.auth.signOut();
+    session = null;
+    initialized = false;
+    document.getElementById('loginOverlay').style.display = 'flex';
+    document.getElementById('loginBtn').textContent = 'Email me a sign-in link';
+    document.getElementById('loginEmail').value = '';
+  }
+
+  let initialized = false;
+  db.auth.onAuthStateChange((event, sess) => {
+    if (sess && sess.user && !initialized) {
+      initialized = true;
+      session = { email: sess.user.email };
       document.getElementById('loginOverlay').style.display = 'none';
       initPortal();
-    } else {
-      document.getElementById('loginError').style.display = 'block';
-      setTimeout(() => document.getElementById('loginError').style.display = 'none', 3000);
     }
-  }
-
-  function logout() {
-    session = null;
-    document.getElementById('loginOverlay').style.display = 'flex';
-  }
+  });
 
   // ── INIT ──
   async function initPortal() {
-    const name = session.name;
+    // Row-level security only returns a bracelet if this email owns it
+    const { data: bracelet } = await db.from('bracelets').select('*').eq('slug', JB_CONFIG.DEMO_SLUG).maybeSingle();
+    if (!bracelet) {
+      document.getElementById('dashContent').innerHTML = '<div style="padding:3rem;text-align:center;font-family:var(--serif);font-style:italic;color:var(--muted);">No bracelet is linked to this email yet.</div>';
+      document.getElementById('greeting').textContent = 'Welcome.';
+      return;
+    }
+    const name = bracelet.owner_name || session.email;
     const hour = new Date().getHours();
     const g = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-    document.getElementById('greeting').innerHTML = `${g}, <em>${name}.</em>`;
+    document.getElementById('greeting').innerHTML = `${g}, <em>${esc(name)}.</em>`;
     document.getElementById('userName').textContent = name;
     document.getElementById('userAvatar').textContent = name.charAt(0).toUpperCase();
     document.getElementById('authorName').value = name;
-
-    // Get bracelet
-    const { data: bracelet } = await db.from('bracelets').select('*').eq('slug', JB_CONFIG.DEMO_SLUG).single();
-    if (!bracelet) return;
+    wearerName = bracelet.wearer_name;
     braceletId = bracelet.id;
     document.getElementById('sidebarBracelet').textContent = `${bracelet.wearer_name}'s Bracelet`;
 
@@ -374,17 +399,17 @@
       : filtered.slice(0, 10).map(n => {
           const rxn = allReactions.find(r => r.note_id === n.id);
           return `<div class="note-row">
-            <div class="note-row-avatar">${initial(n.author_name)}</div>
+            <div class="note-row-avatar">${esc(initial(n.author_name))}</div>
             <div class="note-row-body">
               <div class="note-row-meta">
-                <span class="note-row-author">${n.author_name}</span>
-                <span class="note-row-status status-${n.status}">${n.status}</span>
+                <span class="note-row-author">${esc(n.author_name)}</span>
+                <span class="note-row-status status-${esc(n.status)}">${esc(n.status)}</span>
               </div>
-              <p class="note-row-preview">"${n.content}"</p>
+              <p class="note-row-preview">"${esc(n.content)}"</p>
             </div>
             <div class="note-row-right">
               <span class="note-row-date">${formatDate(n.created_at)}</span>
-              ${rxn ? `<span class="note-row-reaction">${rxn.emoji}</span>` : ''}
+              ${rxn ? `<span class="note-row-reaction">${esc(rxn.emoji)}</span>` : ''}
             </div>
           </div>`;
         }).join('');
@@ -393,9 +418,9 @@
       <div class="reply-card">
         <div class="reply-card-label">Latest reply</div>
         <div class="reply-content">
-          <div class="reply-emoji">${latestReaction.emoji}</div>
+          <div class="reply-emoji">${esc(latestReaction.emoji)}</div>
           <div>
-            <p class="reply-text">${latestReaction.message || 'Reacted to your note'}</p>
+            <p class="reply-text">${esc(latestReaction.message || 'Reacted to your note')}</p>
             <p class="reply-meta">${formatDate(latestReaction.created_at)}</p>
           </div>
         </div>
@@ -425,8 +450,8 @@
           <div class="wearer-card">
             <div class="wearer-card-label">Bracelet Wearer</div>
             <div class="wearer-info">
-              <div class="wearer-avatar">E</div>
-              <div><div class="wearer-name">Kristy</div><div class="wearer-sub">Demo Bracelet</div></div>
+              <div class="wearer-avatar">${esc(initial(wearerName))}</div>
+              <div><div class="wearer-name">${esc(wearerName)}</div><div class="wearer-sub">Demo Bracelet</div></div>
             </div>
             <div class="wearer-stats">
               <div class="wearer-stat"><span class="wearer-stat-val">${liveCount}</span><span class="wearer-stat-lbl">Live Notes</span></div>
@@ -512,14 +537,6 @@
       setTimeout(() => { btn.textContent = 'Publish Note'; btn.style.background = ''; }, 3000);
     }
   });
-
-  // Check session on load
-  const saved = sessionStorage.getItem('jb_session');
-  if (saved) {
-    session = JSON.parse(saved);
-    document.getElementById('loginOverlay').style.display = 'none';
-    initPortal();
-  }
 
     // Expose functions used in inline HTML to global scope
     window.openModal = openModal;
